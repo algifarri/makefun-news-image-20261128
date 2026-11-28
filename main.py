@@ -1,474 +1,447 @@
-#!/usr/bin/env python3
-"""News-image entry for Saturday 28 November 2026.
+"""Draw the front page of Saturday 28 November 2026 as a PNG.
 
-Draws a one-page newspaper front page that sums up the day's world news
-and writes it to /output/entry.png (or $MAKEFUN_OUTPUT_DIR/entry.png).
+Stdlib only (os, struct, zlib). No network, no files read at run time.
+Everything is drawn from scratch: a hand-rolled 5x7 bitmap font and a
+hand-rolled PNG encoder. Output is byte-identical across runs.
 
-Pure standard library: the picture is rasterised into an RGB buffer and
-encoded as PNG with zlib. No network, no files read, no fonts on disk:
-lettering comes from a small 5x7 bitmap font stored as integer bitmasks.
-Every word and number on the page is fixed in this file, so two runs
-produce byte-identical output.
-
-Stories (all reported on 28 Nov 2026):
-- Kunar, Afghanistan: blast at a mining-explosives depot beside a middle
-  school kills 7 students, injures ~99 (AP / Reuters).
-- Taiwan: local elections in 22 cities and counties; KMT holds Taipei,
-  DPP wins 9 of 22; nuclear-power referendum passes; China sends
-  33 warplanes and 8 warships around the island (AP).
-- Victoria, Australia: Labor loses state election after 12 years;
-  Liberal Jess Wilson becomes first popularly elected female premier.
-- Russia-Ukraine: Moscow claims 1,246 Ukrainian drones downed
-  overnight; Kyiv offers a Black Sea ceasefire.
-- In brief: Spain votes Sunday in a snap election; Houthi missile
-  intercepted over Riyadh; Israeli strike kills 2 MSF staff in Gaza;
-  Kenyan cult leader convicted over 123 deaths; markets rebound.
+Run:  MAKEFUN_OUTPUT_DIR=out python3 main.py
+Writes: <output dir>/entry.png  (1024x1024, under 1 MiB)
 """
 
 import os
 import struct
 import zlib
 
-PW, PH = 1024, 1024
+W = 1024
+H = 1024
 
-# --- palette ---------------------------------------------------------------
-C = {
-    "paper": (247, 242, 230),
-    "ink": (24, 24, 24),
-    "navy": (18, 34, 66),
-    "night": (12, 20, 44),
-    "night2": (20, 34, 66),
-    "red": (178, 34, 26),
-    "amber": (232, 122, 20),
-    "gold": (238, 178, 32),
-    "smoke": (126, 126, 122),
-    "grey": (96, 96, 94),
-    "pale": (206, 204, 196),
-    "steel": (148, 156, 168),
-    "teal": (22, 118, 108),
-    "white": (255, 255, 255),
-    "dusk": (122, 62, 92),
-    "sky": (176, 196, 214),
-    "dark": (14, 14, 16),
-    "green": (46, 110, 62),
-    "cream": (233, 229, 219),
+PAPER = (246, 241, 229)
+INK = (26, 26, 26)
+NAVY = (22, 35, 63)
+RED = (179, 38, 30)
+GOLD = (201, 162, 39)
+GREEN = (30, 125, 50)
+LGREEN = (226, 240, 226)
+GREY = (110, 108, 100)
+SKY = (214, 228, 240)
+GROUND = (203, 184, 154)
+SCHOOL = (232, 220, 200)
+ROOF = (150, 60, 50)
+ORANGE = (230, 120, 20)
+YELLOW = (240, 200, 40)
+SMOKE = (150, 148, 142)
+WHITE = (250, 250, 248)
+
+# ---------------------------------------------------------------- font
+# 5x7 bitmap glyphs. "#" is ink, "." is blank. Every glyph is 7 rows
+# of 5 characters. Lowercase is folded to uppercase when drawing.
+
+FONT = {
+    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
+    "C": (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
+    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
+    "G": (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
+    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "I": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####"),
+    "J": ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
+    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    "M": ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
+    "N": ("#...#", "##..#", "##..#", "#.#.#", "#..##", "#..##", "#...#"),
+    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
+    "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
+    "R": ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
+    "S": (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
+    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "V": ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    "W": ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
+    "X": ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
+    "Y": ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
+    "Z": ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
+    "0": (".###.", "#..##", "#.#.#", "##..#", "#...#", "#...#", ".###."),
+    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "2": (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    "3": ("####.", "....#", "....#", ".###.", "....#", "....#", "####."),
+    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+    "6": (".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."),
+    "7": ("#####", "....#", "...#.", "..#..", "..#..", "..#..", "..#.."),
+    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    "9": (".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."),
+    " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+    ".": (".....", ".....", ".....", ".....", ".....", ".....", "..#.."),
+    ",": (".....", ".....", ".....", ".....", ".....", "..#..", ".#..."),
+    ":": (".....", "..#..", ".....", ".....", ".....", "..#..", "....."),
+    ";": (".....", "..#..", ".....", ".....", ".....", "..#..", ".#..."),
+    "!": ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
+    "?": (".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."),
+    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
+    '"': (".#.#.", ".#.#.", ".....", ".....", ".....", ".....", "....."),
+    "-": (".....", ".....", ".....", "#####", ".....", ".....", "....."),
+    "(": ("...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."),
+    ")": (".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."),
+    "/": ("....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."),
+    "&": (".###.", "#...#", "#..#.", ".#.#.", "#..#.", "#.#..", ".##.#"),
+    "%": ("#...#", "#..#.", "....#", "...#.", "..#..", ".#...", "#...#"),
+    "~": (".....", ".....", ".##.#", "#.#.#", ".....", ".....", "....."),
+    "$": ("..#..", ".####", "#.#.#", ".###.", "..#.#", "####.", "..#.."),
+    "+": (".....", "..#..", "..#..", ".###.", "..#..", ".....", "....."),
+    "=": (".....", ".....", "#####", ".....", "#####", ".....", "....."),
+    "*": (".....", "#.#.#", ".###.", "#####", ".###.", "#.#.#", "....."),
+    "#": (".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#."),
+    "@": (".###.", "#...#", "#.###", "#.#.#", "#.##.", "#....", ".###."),
+    "_": (".....", ".....", ".....", ".....", ".....", ".....", "#####"),
+    "<": ("...#.", "..#..", ".#...", "#....", ".#...", "..#..", "...#."),
+    ">": (".#...", "..#..", "...#.", "....#", "...#.", "..#..", ".#..."),
 }
 
-# --- 5x7 bitmap font -------------------------------------------------------
-# Each glyph is 7 rows; each row is a 5-bit integer, bit 4 = leftmost pixel.
-GLYPHS = {
-    "A": (14, 17, 17, 31, 17, 17, 17),
-    "B": (30, 17, 17, 30, 17, 17, 30),
-    "C": (14, 17, 16, 16, 16, 17, 14),
-    "D": (30, 17, 17, 17, 17, 17, 30),
-    "E": (31, 16, 16, 30, 16, 16, 31),
-    "F": (31, 16, 16, 30, 16, 16, 16),
-    "G": (14, 17, 16, 23, 17, 17, 15),
-    "H": (17, 17, 17, 31, 17, 17, 17),
-    "I": (14, 4, 4, 4, 4, 4, 14),
-    "J": (7, 2, 2, 2, 2, 18, 12),
-    "K": (17, 18, 20, 24, 20, 18, 17),
-    "L": (16, 16, 16, 16, 16, 16, 31),
-    "M": (17, 27, 21, 21, 17, 17, 17),
-    "N": (17, 25, 21, 19, 17, 17, 17),
-    "O": (14, 17, 17, 17, 17, 17, 14),
-    "P": (30, 17, 17, 30, 16, 16, 16),
-    "Q": (14, 17, 17, 17, 21, 18, 13),
-    "R": (30, 17, 17, 30, 20, 18, 17),
-    "S": (15, 16, 16, 14, 1, 1, 30),
-    "T": (31, 4, 4, 4, 4, 4, 4),
-    "U": (17, 17, 17, 17, 17, 17, 14),
-    "V": (17, 17, 17, 17, 17, 10, 4),
-    "W": (17, 17, 17, 21, 21, 21, 10),
-    "X": (17, 17, 10, 4, 10, 17, 17),
-    "Y": (17, 17, 10, 4, 4, 4, 4),
-    "Z": (31, 1, 2, 4, 8, 16, 31),
-    "0": (14, 17, 19, 21, 25, 17, 14),
-    "1": (4, 12, 4, 4, 4, 4, 14),
-    "2": (14, 17, 1, 6, 8, 16, 31),
-    "3": (31, 2, 4, 2, 1, 17, 14),
-    "4": (2, 6, 10, 18, 31, 2, 2),
-    "5": (31, 16, 30, 1, 1, 17, 14),
-    "6": (6, 8, 16, 30, 17, 17, 14),
-    "7": (31, 1, 2, 4, 8, 8, 8),
-    "8": (14, 17, 17, 14, 17, 17, 14),
-    "9": (14, 17, 17, 15, 1, 2, 12),
-    " ": (0, 0, 0, 0, 0, 0, 0),
-    ".": (0, 0, 0, 0, 0, 12, 12),
-    ",": (0, 0, 0, 0, 12, 2, 4),
-    ":": (0, 12, 12, 0, 12, 12, 0),
-    "-": (0, 0, 0, 14, 0, 0, 0),
-    "!": (4, 4, 4, 4, 4, 0, 4),
-    "?": (14, 17, 1, 6, 4, 0, 4),
-    "'": (4, 4, 8, 0, 0, 0, 0),
-    "/": (1, 2, 2, 4, 8, 8, 16),
-    "(": (2, 4, 8, 8, 8, 4, 2),
-    ")": (8, 4, 2, 2, 2, 4, 8),
-    "%": (25, 26, 2, 4, 8, 11, 19),
-    "+": (0, 4, 4, 14, 4, 4, 0),
-    "&": (12, 18, 20, 8, 21, 18, 13),
-    "=": (0, 0, 31, 0, 31, 0, 0),
-    '"': (10, 10, 0, 0, 0, 0, 0),
-    "$": (4, 15, 20, 14, 5, 30, 4),
-    "*": (0, 4, 21, 14, 21, 4, 0),
-}
-
-# --- raster buffer -----------------------------------------------------------
-PIX = bytearray(PW * PH * 3)
-_CLIP = [0, 0, PW - 1, PH - 1]
+BLANK = (".....", ".....", ".....", ".....", ".....", ".....", ".....")
 
 
-def set_clip(x0, y0, x1, y1):
-    _CLIP[0], _CLIP[1], _CLIP[2], _CLIP[3] = x0, y0, x1, y1
+def glyph(ch):
+    return FONT.get(ch.upper(), BLANK)
 
 
-def clear_clip():
-    _CLIP[0], _CLIP[1], _CLIP[2], _CLIP[3] = 0, 0, PW - 1, PH - 1
+# ---------------------------------------------------------------- canvas
+px = bytearray(bytes(PAPER) * (W * H))
 
 
-def dot(x, y, colour):
-    if _CLIP[0] <= x <= _CLIP[2] and _CLIP[1] <= y <= _CLIP[3]:
-        if 0 <= x < PW and 0 <= y < PH:
-            i = (y * PW + x) * 3
-            PIX[i], PIX[i + 1], PIX[i + 2] = colour
+def set_pixel(x, y, color):
+    if 0 <= x < W and 0 <= y < H:
+        o = (y * W + x) * 3
+        px[o] = color[0]
+        px[o + 1] = color[1]
+        px[o + 2] = color[2]
 
 
-def box(x, y, w, h, colour):
-    for yy in range(y, y + h):
-        base = (yy * PW + x) * 3
-        for xx in range(w):
-            i = base + xx * 3
-            PIX[i], PIX[i + 1], PIX[i + 2] = colour
+def fill_rect(x, y, w, h, color):
+    if w <= 0 or h <= 0:
+        return
+    x0 = max(x, 0)
+    y0 = max(y, 0)
+    x1 = min(x + w, W)
+    y1 = min(y + h, H)
+    if x0 >= x1 or y0 >= y1:
+        return
+    row = bytes(color) * (x1 - x0)
+    for yy in range(y0, y1):
+        o = (yy * W + x0) * 3
+        px[o:o + len(row)] = row
 
 
-def hline(x0, x1, y, colour):
-    for x in range(x0, x1 + 1):
-        dot(x, y, colour)
+def hline(x, y, w, color):
+    fill_rect(x, y, w, 1, color)
 
 
-def vline(x, y0, y1, colour):
-    for y in range(y0, y1 + 1):
-        dot(x, y, colour)
+def vline(x, y, h, color):
+    fill_rect(x, y, 1, h, color)
 
 
-def seg(x0, y0, x1, y1, colour):
-    dx, dy = abs(x1 - x0), abs(y1 - y0)
+def rect(x, y, w, h, color, t=1):
+    fill_rect(x, y, w, t, color)
+    fill_rect(x, y + h - t, w, t, color)
+    fill_rect(x, y, t, h, color)
+    fill_rect(x + w - t, y, t, h, color)
+
+
+def line(x0, y0, x1, y1, color):
+    dx = abs(x1 - x0)
+    dy = -abs(y1 - y0)
     sx = 1 if x0 < x1 else -1
     sy = 1 if y0 < y1 else -1
-    err = dx - dy
+    err = dx + dy
     while True:
-        dot(x0, y0, colour)
+        set_pixel(x0, y0, color)
         if x0 == x1 and y0 == y1:
             return
         e2 = 2 * err
-        if e2 > -dy:
-            err -= dy
+        if e2 >= dy:
+            err += dy
             x0 += sx
-        if e2 < dx:
+        if e2 <= dx:
             err += dx
             y0 += sy
 
 
-def disc(cx, cy, r, colour):
-    for y in range(cy - r, cy + r + 1):
-        for x in range(cx - r, cx + r + 1):
-            if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r:
-                dot(x, y, colour)
+def filled_circle(cx, cy, r, color):
+    r2 = r * r
+    for dy in range(-r, r + 1):
+        dx = int((r2 - dy * dy) ** 0.5)
+        hline(cx - dx, cy + dy, 2 * dx + 1, color)
 
 
-def circ(cx, cy, r, colour, thick=3):
-    for y in range(cy - r - thick, cy + r + thick + 1):
-        for x in range(cx - r - thick, cx + r + thick + 1):
-            d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-            if r - thick <= d <= r:
-                dot(x, y, colour)
-
-
-def ellipse(cx, cy, rx, ry, colour):
-    for y in range(cy - ry, cy + ry + 1):
-        for x in range(cx - rx, cx + rx + 1):
-            v = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
-            if v <= 1.0:
-                dot(x, y, colour)
-
-
-def tri(x0, y0, x1, y1, x2, y2, colour):
-    pts = sorted([(x0, y0), (x1, y1), (x2, y2)], key=lambda p: p[1])
+def filled_triangle(x0, y0, x1, y1, x2, y2, color):
+    pts = sorted(((x0, y0), (x1, y1), (x2, y2)), key=lambda p: p[1])
     (ax, ay), (bx, by), (cx, cy) = pts
+    if ay == cy:
+        return
     for y in range(ay, cy + 1):
         if y < by:
-            t = (y - ay) / max(1, by - ay)
-            xa = ax + (bx - ax) * t
+            t1 = (y - ay) / (by - ay) if by != ay else 0.0
+            xa = ax + (bx - ax) * t1
         else:
-            xa = bx
-        t = (y - ay) / max(1, cy - ay)
-        xb = ax + (cx - ax) * t
-        for x in range(int(min(xa, xb)), int(max(xa, xb)) + 1):
-            dot(x, y, colour)
+            t1 = (y - by) / (cy - by) if cy != by else 0.0
+            xa = bx + (cx - bx) * t1
+        t2 = (y - ay) / (cy - ay)
+        xb = ax + (cx - ax) * t2
+        if xa > xb:
+            xa, xb = xb, xa
+        hline(int(xa), y, int(xb) - int(xa) + 1, color)
 
 
-# --- lettering ----------------------------------------------------------------
-def glyph_rows(ch):
-    return GLYPHS.get(ch.upper(), GLYPHS[" "])
+# fixed spike directions (dx, dy) of length ~100, so no trig is needed
+SPIKES = ((100, 0), (92, 38), (71, 71), (38, 92), (0, 100), (-38, 92),
+          (-71, 71), (-92, 38), (-100, 0), (-92, -38), (-71, -71),
+          (-38, -92), (0, -100), (38, -92), (71, -71), (92, -38))
 
 
-def text_width(s, scale):
-    return len(s) * 6 * scale - scale
+def starburst(cx, cy, r, color):
+    n = len(SPIKES)
+    for i in range(n):
+        dx, dy = SPIKES[i]
+        qx, qy = SPIKES[(i + 1) % n]
+        mx = (dx + qx) // 2
+        my = (dy + qy) // 2
+        filled_triangle(cx + mx * r // 220, cy + my * r // 220,
+                        cx + dx * r // 100, cy + dy * r // 100,
+                        cx + qx * r // 220, cy + qy * r // 220, color)
+    filled_circle(cx, cy, r // 2, color)
 
 
-def write_text(s, x, y, scale, colour):
+# ---------------------------------------------------------------- text
+def draw_char(ch, x, y, s, color):
+    g = glyph(ch)
+    for r in range(7):
+        row = g[r]
+        for c in range(5):
+            if row[c] == "#":
+                fill_rect(x + c * s, y + r * s, s, s, color)
+
+
+def draw_text(text, x, y, s, color):
     cx = x
-    for ch in s:
-        rows = glyph_rows(ch)
-        for r in range(7):
-            bits = rows[r]
-            for col in range(5):
-                if bits & (16 >> col):
-                    box(cx + col * scale, y + r * scale, scale, scale, colour)
-        cx += 6 * scale
+    for ch in text:
+        draw_char(ch, cx, y, s, color)
+        cx += 6 * s
     return cx
 
 
-def centred_text(s, y, scale, colour, x0=0, x1=PW):
-    write_text(s, x0 + (x1 - x0 - text_width(s, scale)) // 2, y, scale, colour)
+def text_w(text, s):
+    return len(text) * 6 * s
 
 
-def wrap_lines(s, scale, max_w):
-    out, cur = [], ""
-    for word in s.split(" "):
-        trial = (cur + " " + word).strip()
-        if text_width(trial, scale) <= max_w or not cur:
-            cur = trial
+def wrap(text, max_w, s):
+    per = max(1, max_w // (6 * s))
+    words = text.split(" ")
+    lines = []
+    cur = ""
+    for word in words:
+        if not cur:
+            cur = word
+        elif len(cur) + 1 + len(word) <= per:
+            cur += " " + word
         else:
-            out.append(cur)
+            lines.append(cur)
             cur = word
     if cur:
-        out.append(cur)
-    return out
+        lines.append(cur)
+    return lines
 
 
-def paragraph(lines, x, y, scale, colour, leading=6):
-    for ln in lines:
-        write_text(ln, x, y, scale, colour)
-        y += 7 * scale + leading
+def para(text, x, y, max_w, s, color, pitch=None):
+    if pitch is None:
+        pitch = 7 * s + 6
+    for ln in wrap(text, max_w, s):
+        draw_text(ln, x, y, s, color)
+        y += pitch
     return y
 
 
-# --- the front page -----------------------------------------------------------
-
-def masthead():
-    box(0, 0, PW, 92, C["navy"])
-    box(0, 92, PW, 5, C["red"])
-    centred_text("THE WORLD IN ONE PICTURE", 20, 5, C["white"])
-    centred_text("MARKETS REBOUND: S&P +1.6% - SHANGHAI +3.7% - BRENT $91",
-                 66, 2, C["gold"])
-    centred_text("SATURDAY, 28 NOVEMBER 2026", 108, 3, C["ink"])
-    hline(32, 991, 140, C["ink"])
-    hline(32, 991, 144, C["ink"])
+def centered(text, y, s, color):
+    x = (W - text_w(text, s)) // 2
+    draw_text(text, x, y, s, color)
+    return x
 
 
-def hero_kunar():
-    x0, y0, x1, y1 = 32, 156, 992, 496
-    box(x0, y0, x1 - x0, y1 - y0, C["night"])
-    # stars
-    for (sx, sy) in [(90, 180), (210, 205), (420, 178), (620, 196),
-                     (760, 182), (920, 210), (540, 220), (330, 232),
-                     (150, 250), (860, 240), (470, 190), (700, 230)]:
-        dot(sx, sy, C["white"])
-        dot(sx + 1, sy, C["white"])
-    # moon
-    disc(880, 210, 26, C["pale"])
-    disc(872, 204, 22, C["night"])
-    # mountain ridge
-    for (mx, my) in [(60, 330), (140, 300), (220, 340), (320, 310),
-                     (420, 345), (520, 315), (620, 340)]:
-        tri(mx - 70, 380, mx, my, mx + 70, 380, C["night2"])
-    set_clip(x0, y0, x1 - 1, y1 - 1)
-    # blast glow over the depot beside the school
-    disc(700, 420, 190, (96, 38, 14))
-    disc(700, 420, 130, (150, 62, 16))
-    disc(700, 420, 78, C["amber"])
-    disc(700, 420, 42, C["gold"])
-    disc(700, 420, 18, C["white"])
-    clear_clip()
-    # school building, left of the blast
-    box(120, 330, 220, 130, C["cream"])
-    box(120, 318, 220, 12, C["red"])
-    box(230, 318, 10, 12, C["ink"])
-    for wx in (140, 180, 220, 260, 300):
-        box(wx, 348, 22, 26, C["gold"])
-        box(wx, 388, 22, 26, C["night2"])
-    box(212, 420, 36, 40, C["dark"])
-    # depot shed beside the school, catching fire
-    box(420, 390, 130, 70, C["dark"])
-    tri(420, 390, 485, 356, 550, 390, C["red"])
-    box(440, 408, 20, 18, C["amber"])
-    box(500, 408, 20, 18, C["amber"])
-    # blast rays
-    for (rx, ry) in [(700, 290), (800, 350), (610, 330), (770, 450),
-                     (630, 440), (700, 470)]:
-        seg(700, 420, rx, ry, C["gold"])
-    # smoke curling over the site
-    for (sx, sy, sr) in [(620, 300, 30), (680, 268, 36), (750, 288, 28),
-                         (580, 322, 22), (800, 330, 20)]:
-        disc(sx, sy, sr, C["smoke"])
-        disc(sx + 10, sy - 8, sr // 2, (158, 158, 154))
-    # debris and sparks
-    for (dx, dy) in [(560, 380), (830, 360), (760, 470), (600, 450),
-                     (840, 420), (520, 340)]:
-        disc(dx, dy, 4, C["gold"])
-        disc(dx, dy, 2, C["white"])
-    # ground line and caption strip
-    hline(x0, x1 - 1, 460, C["dark"])
-    box(x0, y1 - 34, x1 - x0, 34, C["dark"])
-    write_text("KUNAR, AFGHANISTAN - BLAST BESIDE A SCHOOL",
-               x0 + 14, y1 - 26, 2, C["white"])
+# ---------------------------------------------------------------- scenes
+def draw_school_scene(x, y, w, h):
+    fill_rect(x, y, w, h, SKY)
+    rect(x, y, w, h, INK, 3)
+    fill_rect(x + 3, y + h - 38, w - 6, 35, GROUND)
+    # school building
+    bx = x + 70
+    by = y + h - 108
+    fill_rect(bx, by, 190, 70, SCHOOL)
+    rect(bx, by, 190, 70, INK, 2)
+    filled_triangle(bx - 12, by, bx + 95, by - 34, bx + 202, by, ROOF)
+    fill_rect(bx + 84, by + 38, 24, 32, INK)
+    for wx in (bx + 18, bx + 78, bx + 138):
+        fill_rect(wx, by + 14, 26, 20, NAVY)
+    # flag pole and flag
+    vline(bx + 95, by - 62, 30, INK)
+    filled_triangle(bx + 95, by - 62, bx + 95, by - 48, bx + 122, by - 55, RED)
+    # explosion burst over the roof, right side
+    ex = x + w - 110
+    ey = y + 58
+    starburst(ex, ey, 52, ORANGE)
+    starburst(ex, ey, 34, YELLOW)
+    filled_circle(ex - 52, ey - 30, 14, SMOKE)
+    filled_circle(ex + 44, ey - 38, 11, SMOKE)
+    filled_circle(ex + 58, ey + 6, 9, SMOKE)
+    # scattered debris
+    for dx, dy in ((-70, -58), (-44, -70), (30, -64), (66, -52), (-84, -20)):
+        fill_rect(ex + dx, ey + dy, 5, 5, INK)
 
 
-def headline_block():
-    write_text("BLAST BESIDE A SCHOOL", 32, 512, 7, C["ink"])
-    write_text("7 STUDENTS KILLED", 32, 574, 7, C["red"])
-    write_text("99 HURT AS MINING EXPLOSIVES DEPOT BLOWS UP",
-               32, 636, 3, C["ink"])
-    write_text("OFFICIALS BLAME NEGLIGENCE AT DEPOT NEAR ASADABAD",
-               32, 668, 3, C["grey"])
-    hline(32, 991, 700, C["ink"])
+def draw_ballot_box(x, y, s):
+    # ballot box with a paper slip going in
+    fill_rect(x + 8, y + 26, 84, 52, WHITE)
+    rect(x + 8, y + 26, 84, 52, INK, 2)
+    fill_rect(x + 30, y + 22, 40, 6, INK)
+    fill_rect(x + 34, y - 6, 32, 28, PAPER)
+    rect(x + 34, y - 6, 32, 28, INK, 2)
+    line(x + 40, y + 4, x + 48, y + 12, RED)
+    line(x + 48, y + 12, x + 62, y - 2, RED)
+    draw_text("VOTE", x + 28, y + 44, 2, NAVY)
 
 
-def panel_frame(x, y, w, h, accent):
-    box(x, y, w, h, C["cream"])
-    box(x, y, w, 6, accent)
-    box(x, y, w, 2, C["ink"])
+def draw_check_seal(x, y):
+    filled_circle(x + 42, y + 34, 34, LGREEN)
+    line(x + 20, y + 36, x + 36, y + 52, GREEN)
+    line(x + 36, y + 52, x + 66, y + 16, GREEN)
+    line(x + 21, y + 34, x + 37, y + 50, GREEN)
+    line(x + 37, y + 50, x + 65, y + 14, GREEN)
 
 
-def panel_taiwan(x, y, w, h):
-    panel_frame(x, y, w, h, C["teal"])
-    # sky with two jets crossing over the island
-    box(x + 8, y + 14, w - 16, 62, C["sky"])
-    for (jx, jy, s) in [(x + 60, y + 34, 1), (x + 210, y + 26, -1)]:
-        box(jx - 18, jy - 3, 36, 6, C["dark"])
-        tri(jx + 18 * s, jy - 3, jx + 30 * s, jy, jx + 18 * s, jy + 3,
-            C["dark"])
-        box(jx - 4, jy - 12, 8, 24, C["dark"])
-        seg(jx - 30, jy, jx - 52, jy + 6, C["steel"])
-        seg(jx - 30, jy, jx - 52, jy - 6, C["steel"])
-    # ballot box with a ballot going in
-    box(x + 118, y + 40, 74, 40, C["navy"])
-    box(x + 112, y + 32, 86, 10, C["red"])
-    box(x + 148, y + 34, 14, 6, C["white"])
-    box(x + 128, y + 52, 54, 22, C["white"])
-    write_text("VOTE", x + 136, y + 56, 2, C["navy"])
-    hline(x + 8, x + w - 9, y + 102, C["ink"])
-    paragraph(wrap_lines("TAIWAN VOTES", 3, w - 24),
-              x + 12, y + 108, 3, C["ink"], leading=3)
-    paragraph(wrap_lines("KMT HOLDS TAIPEI; NUCLEAR VOTE PASSES",
-                         2, w - 24), x + 12, y + 158, 2, C["grey"], leading=4)
+def draw_drone(x, y):
+    # simple quadcopter seen from the side
+    fill_rect(x + 40, y + 30, 60, 18, INK)
+    fill_rect(x + 62, y + 34, 16, 10, RED)
+    for ax, ay in ((x + 8, y + 18), (x + 132, y + 18),
+                   (x + 8, y + 48), (x + 132, y + 48)):
+        line(x + 40, y + 39, ax, ay, INK)
+        line(x + 100, y + 39, ax, ay, INK)
+        filled_circle(ax, ay, 5, INK)
+        hline(ax - 16, ay - 4, 32, GREY)
+    line(x + 70, y + 48, x + 70, y + 62, INK)
+    filled_circle(x + 70, y + 64, 4, RED)
 
 
-def panel_victoria(x, y, w, h):
-    panel_frame(x, y, w, h, C["red"])
-    # parliament dome over a rising sun, ballot slip below
-    box(x + 8, y + 14, w - 16, 62, C["gold"])
-    disc(x + 150, y + 62, 18, C["amber"])
-    tri(x + 90, y + 76, x + 150, y + 30, x + 210, y + 76, C["navy"])
-    box(x + 96, y + 60, 108, 16, C["navy"])
-    box(x + 130, y + 52, 8, 10, C["white"])
-    box(x + 146, y + 52, 8, 10, C["white"])
-    box(x + 162, y + 52, 8, 10, C["white"])
-    # ballot slip with a tick
-    box(x + 236, y + 24, 52, 34, C["white"])
-    seg(x + 244, y + 42, x + 254, y + 52, C["green"])
-    seg(x + 254, y + 52, x + 276, y + 30, C["green"])
-    hline(x + 8, x + w - 9, y + 102, C["ink"])
-    paragraph(wrap_lines("VICTORIA TURNS", 3, w - 24),
-              x + 12, y + 108, 3, C["ink"], leading=3)
-    paragraph(wrap_lines("LABOR OUT AFTER 12 YEARS; WILSON WINS",
-                         2, w - 24), x + 12, y + 158, 2, C["grey"], leading=4)
+# ---------------------------------------------------------------- page
+def draw_page():
+    fill_rect(0, 0, W, H, PAPER)
+    fill_rect(0, 0, W, 7, NAVY)
 
+    # masthead
+    fill_rect(0, 8, W, 112, NAVY)
+    draw_text("THE WORLD TODAY", 287, 24, 5, WHITE)
+    centered("SATURDAY, 28 NOVEMBER 2026", 72, 3, GOLD)
+    centered("ONE DAY'S WORLD NEWS IN ONE PICTURE", 98, 2, (216, 216, 216))
+    fill_rect(0, 122, W, 4, GOLD)
 
-def panel_drones(x, y, w, h):
-    panel_frame(x, y, w, h, C["amber"])
-    # night sky, radar dish and three drones with dotted trails
-    box(x + 8, y + 14, w - 16, 62, C["night"])
-    for (sx, sy) in [(x + 40, y + 26), (x + 120, y + 20), (x + 250, y + 30),
-                     (x + 280, y + 22), (x + 180, y + 28)]:
-        dot(sx, sy, C["white"])
-    # radar dish
-    seg(x + 60, y + 76, x + 60, y + 40, C["steel"])
-    tri(x + 40, y + 44, x + 60, y + 30, x + 80, y + 44, C["steel"])
-    disc(x + 60, y + 40, 8, C["steel"])
-    for (dx, dy, tx, ty) in [(x + 150, y + 30, x + 120, y + 52),
-                             (x + 210, y + 22, x + 180, y + 46),
-                             (x + 260, y + 38, x + 230, y + 58)]:
-        for k in range(6):
-            dot(tx + (dx - tx) * k // 6, ty + (dy - ty) * k // 6, C["steel"])
-        box(dx - 15, dy - 2, 30, 5, C["white"])
-        box(dx - 3, dy - 8, 6, 16, C["white"])
-        box(dx - 17, dy - 10, 3, 3, C["red"])
-        box(dx + 14, dy - 10, 3, 3, C["red"])
-        box(dx - 17, dy + 7, 3, 3, C["red"])
-        box(dx + 14, dy + 7, 3, 3, C["red"])
-    hline(x + 8, x + w - 9, y + 102, C["ink"])
-    paragraph(wrap_lines("DRONE WAR", 3, w - 24),
-              x + 12, y + 108, 3, C["ink"], leading=3)
-    paragraph(wrap_lines("1,246 DRONES 'DOWNED' - KYIV OFFERS CEASEFIRE",
-                         2, w - 24), x + 12, y + 158, 2, C["grey"], leading=4)
+    # ---- lead story: Kunar school blast
+    draw_text("KUNAR, AFGHANISTAN", 24, 140, 2, RED)
+    draw_text("SCHOOL BLAST KILLS 10 IN KUNAR", 24, 164, 4, INK)
+    draw_text("MOST OF THEM PUPILS AS DEPOT BESIDE SCHOOL BLOWS UP",
+              24, 196, 2, INK)
+    draw_school_scene(24, 220, 472, 172)
+    para("A depot storing mining explosives blew up beside a primary "
+         "and middle school in Asadabad on Saturday morning. Officials "
+         "blame negligence at the depot.",
+         520, 224, 480, 2, INK)
+    draw_text("10 KILLED, 110 HURT", 520, 352, 3, RED)
 
+    hline(24, 404, 976, INK)
 
-def brief_strip():
-    y = 916
-    write_text("IN BRIEF", 32, y, 4, C["red"])
-    hline(32, 991, y + 34, C["ink"])
-    items = [
-        ("SPAIN -", "VOTES SUNDAY, RIGHT LEADS POLLS"),
-        ("RIYADH -", "HOUTHI MISSILE SHOT DOWN"),
-        ("GAZA -", "2 MSF STAFF KILLED IN STRIKE"),
-        ("KENYA -", "CULT LEADER GUILTY, 123 DEAD"),
+    # ---- row two: Taiwan and Victoria
+    draw_text("TAIPEI, TAIWAN", 24, 416, 2, RED)
+    draw_text("TAIWAN VOTES: KMT HOLDS", 24, 440, 3, INK)
+    draw_text("NUCLEAR VOTE PASSES", 24, 467, 3, INK)
+    para("KMT takes 11 of 22 mayoral races, DPP 10. Nuclear vote "
+         "passes, 7.4m yes to 4.6m no.",
+         24, 496, 472, 2, INK, pitch=18)
+    draw_ballot_box(24, 552, 1)
+
+    draw_text("MELBOURNE, AUSTRALIA", 528, 416, 2, RED)
+    draw_text("LABOR OUT IN VICTORIA", 528, 440, 3, INK)
+    draw_text("AFTER 12 YEARS", 528, 467, 3, INK)
+    para("Jess Wilson, 36, is the first elected female premier. "
+         "Ben Carroll loses his seat.",
+         528, 496, 472, 2, INK, pitch=18)
+    draw_check_seal(528, 552)
+
+    hline(24, 632, 976, INK)
+
+    # ---- row three: Ukraine
+    draw_text("KYIV AND MOSCOW", 24, 644, 2, RED)
+    para("DRONE WAR RAGES AS KYIV OFFERS BLACK SEA TRUCE",
+         24, 668, 700, 3, INK)
+    para("Russia says it downed 1,246 Ukrainian drones overnight; "
+         "Ukraine hit oil sites deep inside Russia. Kyiv's Black Sea "
+         "ceasefire offer, to keep grain moving, awaits Moscow's reply.",
+         24, 720, 700, 2, INK, pitch=18)
+    draw_drone(800, 672)
+
+    # ---- markets strip
+    fill_rect(16, 800, 992, 68, LGREEN)
+    rect(16, 800, 992, 68, GREEN, 2)
+    draw_text("MARKETS REBOUND", 32, 812, 3, GREEN)
+    nums = ["S&P 500 +1.6%", "NASDAQ +2.3%", "SHANGHAI +3.7%",
+            "BRENT ~$91"]
+    nx = 32
+    for item in nums:
+        filled_triangle(nx, 850, nx + 6, 838, nx + 12, 850, GREEN)
+        draw_text(item, nx + 18, 838, 2, INK)
+        nx += 18 + text_w(item, 2) + 56
+
+    # ---- in brief
+    rect(16, 880, 992, 104, INK, 2)
+    draw_text("IN BRIEF", 32, 888, 2, RED)
+    briefs = [
+        "SPAIN votes on Sunday in a snap general election.",
+        "RIYADH: Saudi defences down a Houthi cruise missile.",
+        "GAZA: Israeli strike kills two MSF clinic guards.",
+        "KENYA: Cult leader guilty over 123 follower deaths.",
     ]
-    for i, (kick, body) in enumerate(items):
-        x = 32 + (i % 2) * 480
-        yy = y + 44 + (i // 2) * 28
-        write_text(kick, x, yy, 2, C["red"])
-        write_text(body, x + text_width(kick + " ", 2), yy, 2, C["ink"])
-    hline(32, 991, 1012, C["ink"])
+    by = 912
+    for b in briefs:
+        draw_text("- " + b, 32, by, 2, INK)
+        by += 18
+
+    # ---- footer
+    centered("AS REPORTED ON 28 NOVEMBER 2026. SOURCES: AP, REUTERS, "
+             "AFP, TAIWAN CEC, ABC.", 992, 2, GREY)
 
 
-# --- PNG encoding ---------------------------------------------------------------
-
-def png_chunk(kind, payload):
-    out = struct.pack(">I", len(payload)) + kind + payload
-    out += struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
-    return out
+# ---------------------------------------------------------------- png
+def chunk(kind, data):
+    return (struct.pack(">I", len(data)) + kind + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
 
 
-def save_png(path):
+def png_bytes():
     raw = bytearray()
-    for y in range(PH):
+    for y in range(H):
         raw.append(0)
-        raw += PIX[y * PW * 3:(y + 1) * PW * 3]
-    ihdr = struct.pack(">IIBBBBB", PW, PH, 8, 2, 0, 0, 0)
-    blob = b"\x89PNG\r\n\x1a\n"
-    blob += png_chunk(b"IHDR", ihdr)
-    blob += png_chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-    blob += png_chunk(b"IEND", b"")
-    with open(path, "wb") as f:
-        f.write(blob)
-    return len(blob)
+        raw += px[y * W * 3:(y + 1) * W * 3]
+    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+            + chunk(b"IEND", b""))
 
 
 def main():
-    box(0, 0, PW, PH, C["paper"])
-    masthead()
-    hero_kunar()
-    headline_block()
-    panel_taiwan(32, 708, 309, 192)
-    panel_victoria(357, 708, 309, 192)
-    panel_drones(682, 708, 309, 192)
-    brief_strip()
-    out = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    draw_page()
+    out = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
     os.makedirs(out, exist_ok=True)
-    size = save_png(os.path.join(out, "entry.png"))
-    print(f"wrote {os.path.join(out, 'entry.png')} ({PW}x{PH}, {size} bytes)")
+    path = os.path.join(out, "entry.png")
+    with open(path, "wb") as f:
+        f.write(png_bytes())
 
 
 if __name__ == "__main__":
